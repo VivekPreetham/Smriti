@@ -11,11 +11,16 @@ from pydantic import BaseModel, Field
 from app.db import (
     LANGUAGES,
     add_card,
+    add_dose,
+    add_medicine,
     create_patient,
     delete_patient,
+    family_view,
     get_patient,
     init_db,
     list_cards,
+    list_medicines,
+    set_dose_reason,
     set_visit_day,
     update_language,
 )
@@ -68,6 +73,23 @@ class CardIn(BaseModel):
 
 class VisitIn(BaseModel):
     visitDay: str = Field(min_length=1, max_length=40)
+
+
+class MedicineIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    when: str = Field(default="", max_length=40)
+    dose: str = Field(default="", max_length=40)
+    stockDays: int | None = Field(default=None, ge=0, le=30)
+
+
+class DoseIn(BaseModel):
+    medicineId: int
+    status: str
+    reason: str = Field(default="", max_length=200)
+
+
+class ReasonIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=200)
 
 
 def _clean_phone(value: str | None) -> str | None:
@@ -142,7 +164,8 @@ def create_card(body: CardIn) -> dict:
 
 @app.post("/api/parse")
 def parse_speech(body: ParseIn) -> dict:
-    pending = body.pending if body.pending in ("severity", "duration", "visit") else None
+    allowed = ("severity", "duration", "visit", "medname", "medtime")
+    pending = body.pending if body.pending in allowed else None
     return understand(body.text, pending, body.draft)
 
 
@@ -154,6 +177,53 @@ def patch_visit(body: VisitIn) -> dict:
     if updated is None:
         raise HTTPException(status_code=404, detail="No patient")
     return updated
+
+
+@app.get("/api/medicines")
+def read_medicines() -> list[dict]:
+    return list_medicines()
+
+
+@app.post("/api/medicines", status_code=201)
+def create_medicine(body: MedicineIn) -> dict:
+    name = " ".join(body.name.split())
+    if not name:
+        raise HTTPException(status_code=422, detail="Name is empty")
+    created = add_medicine(name, body.when.strip(), body.dose.strip(), body.stockDays)
+    if created is None:
+        raise HTTPException(status_code=404, detail="No patient")
+    return created
+
+
+@app.post("/api/doses", status_code=201)
+def create_dose(body: DoseIn) -> dict:
+    if body.status not in ("taken", "missed"):
+        raise HTTPException(status_code=422, detail="Unknown dose")
+    created = add_dose(body.medicineId, body.status, body.reason.strip())
+    if created is None:
+        raise HTTPException(status_code=404, detail="No medicine")
+    return created
+
+
+@app.patch("/api/doses/{dose_id}")
+def patch_dose(dose_id: int, body: ReasonIn) -> dict:
+    updated = set_dose_reason(dose_id, body.reason.strip())
+    if updated is None:
+        raise HTTPException(status_code=404, detail="No dose")
+    return updated
+
+
+@app.get("/api/family")
+def read_family() -> dict:
+    view = family_view()
+    if view is None:
+        raise HTTPException(status_code=404, detail="No patient")
+    return view
+
+
+@app.get("/family")
+def family_page() -> FileResponse:
+    return FileResponse(os.path.join(STATIC, "family.html"))
 
 
 @app.post("/api/transcribe")

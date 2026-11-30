@@ -1,6 +1,8 @@
 # SMRITI
 
-Voice-first companion for older patients. Setup asks for a name and consent. After that, a spoken symptom is saved only when she says Haan. Nothing is saved if consent is Nahi.
+Voice-first companion for older patients. Setup asks for a name and consent. A spoken symptom or one medicine is saved only when she says Haan. Nothing is saved if consent is Nahi.
+
+A saved medicine can be reminded from Home with "Dawai yaad dilao". Le li records a taken dose. Chhod di records a miss, asks why, then asks about dizziness. On the patient phone the wait is 15 seconds and the miss is 30 seconds, and the screen says the real app uses 15 and 30 minutes. The English family screen is at http://localhost:3000/family. A miss alerts that screen only when a family number was saved.
 
 ## Run
 

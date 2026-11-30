@@ -43,6 +43,9 @@ const state = {
   prompt: "",
   visitDay: "",
   evening: false,
+  medicines: [],
+  reminder: null,
+  doseId: null,
 };
 
 let listenSession = 0;
@@ -64,6 +67,17 @@ function escapeHtml(value) {
 
 let speakToken = 0;
 let discardListen = false;
+let reminderTimers = [];
+let snoozeTimer = null;
+
+function clearReminderTimers() {
+  reminderTimers.forEach((timer) => clearTimeout(timer));
+  reminderTimers = [];
+  if (snoozeTimer) {
+    clearTimeout(snoozeTimer);
+    snoozeTimer = null;
+  }
+}
 
 function stopListenQuiet() {
   if (state.currentAudio) {
@@ -190,6 +204,10 @@ function render() {
     confirmCard: state.prompt,
     askVisit: "Doctor kab milenge?",
     confirmVisit: state.prompt,
+    reminder: state.reminder ? `${state.reminder.medicine.name} lene ka time hai.` : "Dawai ka time hai.",
+    ringing: "Phone baj raha hai.",
+    askWhy: "Kyun chhoda?",
+    askDizzy: "Chakkar aa raha hai? Haan ya Nahi.",
   }[state.screen];
 
   let body = "";
@@ -213,18 +231,25 @@ function render() {
   } else if (state.screen === "home") {
     const symptoms = state.cards.filter((card) => card.kind === "symptom");
     const questions = state.cards.filter((card) => card.kind === "question");
-    body = `${listBlock("Meri list", symptoms)}${listBlock("Doctor se poochna hai", questions)}
+    const remind = state.medicines.length
+      ? `<button type="button" id="remind" class="chip">Dawai yaad dilao</button>`
+      : "";
+    body = `${listBlock("Meri list", symptoms)}${listBlock("Doctor se poochna hai", questions)}${medicineBlock()}
       <div class="tools">
         <button type="button" id="playList" class="chip">List suno</button>
         <button type="button" id="evening" class="chip">Shaam ka sawal</button>
+        ${remind}
       </div>
       ${fallbackFields("Takleef likhiye")}
       ${micButton("Boliye")}
+      <a class="text-btn" href="/family">Parivar ki screen</a>
       <button type="button" id="reset" class="text-btn">Dobara shuru</button>`;
   } else if (state.screen === "followup") {
     const choices = state.pending === "severity"
       ? `<div class="row"><button type="button" id="halka" class="yes">Halka</button><button type="button" id="zyada" class="no">Zyada</button></div>${state.failures >= 2 ? '<button type="button" id="dobara" class="text-btn">Dobara</button>' : ""}`
-      : fallbackFields("Kitne din se");
+      : state.pending === "medtime"
+        ? `<div class="tools">${["subah", "dopahar", "shaam", "raat"].map((slot) => `<button type="button" class="chip" data-slot="${slot}">${slot}</button>`).join("")}</div>`
+        : fallbackFields(state.pending === "medname" ? "Naam likhiye" : "Kitne din se");
     body = `${choices}${micButton("Boliye")}`;
   } else if (state.screen === "confirmCard" || state.screen === "confirmVisit") {
     const fact = state.screen === "confirmVisit" ? state.visitDay : ((state.draft && state.draft.summary) || "");
@@ -234,6 +259,17 @@ function render() {
       ${micButton("Haan ya Nahi")}`;
   } else if (state.screen === "askVisit") {
     body = `<button type="button" id="kal" class="chip">Kal</button>${fallbackFields("Din likhiye")}${micButton("Din boliye")}`;
+  } else if (state.screen === "reminder" || state.screen === "ringing") {
+    const snooze = state.reminder && state.reminder.snoozes < 2
+      ? `<button type="button" id="abhina" class="chip">Abhi nahi</button>`
+      : "";
+    body = `<p class="note">Demo: 15 second, phir 30 second. Asli app: 15 minute, phir 30 minute.</p>
+      <div class="row"><button type="button" id="leli" class="yes">Le li</button><button type="button" id="chhod" class="no">Chhod di</button></div>
+      ${snooze}${micButton("Boliye")}`;
+  } else if (state.screen === "askWhy") {
+    body = `${fallbackFields("Kaaran likhiye")}${micButton("Boliye")}`;
+  } else if (state.screen === "askDizzy") {
+    body = `<div class="row"><button type="button" id="haan" class="yes">Haan</button><button type="button" id="nahi" class="no">Nahi</button></div>${micButton("Haan ya Nahi")}`;
   }
 
   view.innerHTML = `<p class="say">${escapeHtml(say)}</p>${body}`;
@@ -275,6 +311,26 @@ function bindView() {
   if (zyada) zyada.addEventListener("click", () => takeSpeech("zyada"));
   const kal = document.getElementById("kal");
   if (kal) kal.addEventListener("click", () => takeSpeech("kal"));
+  view.querySelectorAll("[data-slot]").forEach((button) => {
+    button.addEventListener("click", () => takeSpeech(button.dataset.slot));
+  });
+  const remind = document.getElementById("remind");
+  if (remind) remind.addEventListener("click", () => openReminder(false));
+  const leli = document.getElementById("leli");
+  if (leli) leli.addEventListener("click", () => chooseTaken());
+  const chhod = document.getElementById("chhod");
+  if (chhod) chhod.addEventListener("click", () => chooseMiss());
+  const abhina = document.getElementById("abhina");
+  if (abhina) abhina.addEventListener("click", () => chooseSnooze());
+}
+
+function medicineBlock() {
+  if (!state.medicines.length) return "";
+  const rows = state.medicines.map((item) => {
+    const bits = [item.name, item.when, item.dose].filter(Boolean).join(", ");
+    return `<li>${escapeHtml(bits)}</li>`;
+  }).join("");
+  return `<section class="list-block"><h2>Dawai</h2><ul>${rows}</ul></section>`;
 }
 
 function listBlock(title, items) {
@@ -353,6 +409,10 @@ function startOverLocal() {
   state.prompt = "";
   state.visitDay = "";
   state.evening = false;
+  state.medicines = [];
+  state.reminder = null;
+  state.doseId = null;
+  clearReminderTimers();
   state.screen = "language";
   render();
 }
@@ -375,6 +435,20 @@ function onHeard(text) {
   state.heard = text;
   state.listening = false;
   state.busy = false;
+  if (state.screen === "reminder" || state.screen === "ringing") {
+    answerDose(text);
+    return;
+  }
+  if (state.screen === "askWhy") {
+    saveReason(text);
+    return;
+  }
+  if (state.screen === "askDizzy") {
+    const dizzy = yesNo(text);
+    if (!dizzy) return onMishear();
+    finishDizzy(dizzy);
+    return;
+  }
   if (state.screen === "home" || state.screen === "followup" || state.screen === "askVisit") {
     takeSpeech(text);
     return;
@@ -464,7 +538,12 @@ function pressAnswer(answer) {
       speak("Dobara boliye.");
       return;
     }
-    saveCard();
+    if (state.draft && state.draft.kind === "medicine") saveMedicine();
+    else saveCard();
+    return;
+  }
+  if (state.screen === "askDizzy") {
+    finishDizzy(answer);
     return;
   }
   if (state.screen === "confirmVisit") {
@@ -610,6 +689,173 @@ async function saveVisit() {
   state.screen = "home";
   render();
   speak("Theek hai. Yaad rakha.");
+}
+
+async function saveMedicine() {
+  if (!state.draft || state.draft.kind !== "medicine") return;
+  state.busy = true;
+  render();
+  const response = await fetch("/api/medicines", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: state.draft.name,
+      when: state.draft.when || "",
+      dose: state.draft.dose || "",
+      stockDays: state.draft.stockDays,
+    }),
+  });
+  state.busy = false;
+  if (!response.ok) {
+    render();
+    return;
+  }
+  const medicine = await response.json();
+  state.medicines.push(medicine);
+  const stock = medicine.stockDays;
+  state.draft = null;
+  state.pending = "";
+  state.failures = 0;
+  state.screen = "home";
+  render();
+  if (stock !== null && stock !== undefined && stock <= 3) {
+    speak("Likh liya. Pharmacy se le aana.");
+    return;
+  }
+  speak("Likh liya. Dawai ka time aane par yaad dilaungi.");
+}
+
+function openReminder(keepSnooze) {
+  const medicine = state.medicines[state.medicines.length - 1];
+  if (!medicine) return;
+  clearReminderTimers();
+  const snoozes = keepSnooze && state.reminder ? state.reminder.snoozes : 0;
+  state.reminder = { medicine, snoozes };
+  state.failures = 0;
+  state.screen = "reminder";
+  render();
+  speak(`${medicine.name} lene ka time hai.`);
+  armReminderTimers();
+}
+
+function armReminderTimers() {
+  clearReminderTimers();
+  reminderTimers.push(setTimeout(() => {
+    if (state.screen !== "reminder") return;
+    state.screen = "ringing";
+    render();
+    speak(`${state.reminder.medicine.name} lene ka time hai.`);
+  }, 15000));
+  reminderTimers.push(setTimeout(() => {
+    if (state.screen !== "reminder" && state.screen !== "ringing") return;
+    recordDose("missed", "No reply").then(() => {
+      state.screen = "home";
+      state.reminder = null;
+      render();
+      speak(familyLine("Dawai chhoot gayi."));
+    });
+  }, 30000));
+}
+
+function familyLine(first) {
+  if (state.patient && state.patient.familyPhone) return `${first} Parivar ko bata diya.`;
+  return first;
+}
+
+async function recordDose(status, reason) {
+  if (!state.reminder) return null;
+  const response = await fetch("/api/doses", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      medicineId: state.reminder.medicine.id,
+      status,
+      reason: reason || "",
+    }),
+  });
+  if (!response.ok) return null;
+  const dose = await response.json();
+  state.doseId = dose.id;
+  return dose;
+}
+
+async function chooseTaken() {
+  clearReminderTimers();
+  await recordDose("taken", "");
+  state.reminder = null;
+  state.failures = 0;
+  state.screen = "home";
+  render();
+  speak("Theek hai. Likh liya.");
+}
+
+async function chooseMiss() {
+  clearReminderTimers();
+  await recordDose("missed", "");
+  state.failures = 0;
+  state.screen = "askWhy";
+  render();
+  speak("Kyun chhoda?");
+}
+
+function chooseSnooze() {
+  if (!state.reminder || state.reminder.snoozes >= 2) return;
+  clearReminderTimers();
+  state.reminder.snoozes += 1;
+  state.failures = 0;
+  state.screen = "home";
+  render();
+  speak("Theek hai. 15 minute baad yaad dilaungi.");
+  snoozeTimer = setTimeout(() => openReminder(true), 15000);
+}
+
+function answerDose(text) {
+  const value = text.toLowerCase();
+  if (/\bchhod\b|nahi li|miss/.test(value)) {
+    chooseMiss();
+    return;
+  }
+  if (/abhi nahi|baad mein|later/.test(value)) {
+    chooseSnooze();
+    return;
+  }
+  if (/le liya|le li|kha liya|kha li|taken|\bhaan\b|\bhan\b|\byes\b/.test(value)) {
+    chooseTaken();
+    return;
+  }
+  onMishear();
+}
+
+async function saveReason(text) {
+  const reason = text.trim().slice(0, 200);
+  if (!reason || !state.doseId) return onMishear();
+  await fetch(`/api/doses/${state.doseId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
+  state.failures = 0;
+  state.screen = "askDizzy";
+  render();
+  speak("Chakkar aa raha hai? Haan ya Nahi.");
+}
+
+async function finishDizzy(answer) {
+  state.failures = 0;
+  if (answer === "haan") {
+    await fetch("/api/cards", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "symptom", summary: "Chakkar" }),
+    }).then(async (response) => {
+      if (response.ok) state.cards.push(await response.json());
+    });
+  }
+  state.reminder = null;
+  state.doseId = null;
+  state.screen = "home";
+  render();
+  speak(answer === "haan" ? familyLine("Likh liya.") : familyLine("Theek hai."));
 }
 
 function submitTyped() {
@@ -854,6 +1100,7 @@ async function boot() {
   if (patient && patient.language) state.language = patient.language;
   state.visitDay = patient && patient.visitDay ? patient.visitDay : "";
   state.cards = patient ? await fetch("/api/cards").then((res) => res.json()) : [];
+  state.medicines = patient ? await fetch("/api/medicines").then((res) => res.json()) : [];
   state.screen = patient ? "home" : "language";
   if (window.speechSynthesis) window.speechSynthesis.getVoices();
   render();

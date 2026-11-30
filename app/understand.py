@@ -71,6 +71,20 @@ def understand(text: str, pending: str | None = None, draft: dict | None = None)
         return _take_duration(cleaned, draft or {})
     if pending == "visit":
         return _take_visit(cleaned)
+    if pending == "medname":
+        return _take_medname(cleaned, draft or {})
+    if pending == "medtime":
+        return _take_medtime(cleaned, draft or {})
+    if re.search(r"pooch|puch|sawal", cleaned):
+        question = _question_text(cleaned)
+        return {
+            "action": "confirm",
+            "say": f"Ye aap doctor se poochiye. {question}, sahi hai?",
+            "draft": {"kind": "question", "summary": question},
+        }
+    medicine = _find_medicine(cleaned)
+    if medicine:
+        return _medicine_flow(medicine)
     if _is_question(cleaned):
         question = _question_text(cleaned)
         return {
@@ -218,6 +232,169 @@ def _question_text(text: str) -> str:
     if not question:
         question = text.replace("?", "").strip()
     return question[:120]
+
+
+_MEDICINE_NAMES = (
+    "metformin",
+    "glimepiride",
+    "telmisartan",
+    "amlodipine",
+    "atenolol",
+    "losartan",
+    "paracetamol",
+    "crocin",
+    "dolo",
+    "azithromycin",
+    "pantoprazole",
+    "thyroxine",
+    "eltroxin",
+    "ecosprin",
+    "aspirin",
+    "atorvastatin",
+    "insulin",
+    "amoxicillin",
+    "cetirizine",
+    "omeprazole",
+    "rosuvastatin",
+    "clopidogrel",
+)
+_TIME_SLOTS = (
+    ("subah", ("subah", "morning", "savere")),
+    ("dopahar", ("dopahar", "afternoon")),
+    ("shaam", ("shaam", "sham", "evening")),
+    ("raat", ("raat", "night")),
+)
+_MED_SKIP = {
+    "mujhe", "meri", "mera", "subah", "savere", "dopahar", "afternoon", "shaam",
+    "sham", "evening", "raat", "night", "morning", "goli", "goliyan", "tablet",
+    "tablets", "dawai", "davai", "medicine", "leni", "lena", "khani", "kha",
+    "liya", "this", "that", "with", "from", "have", "hai", "hoon", "roz",
+    "daily", "bachi", "bacha", "bache", "left", "khatam", "remaining", "din",
+    "dino", "days", "ki", "ke", "ka", "ko", "se", "mein", "men", "one", "two",
+    "three", "four", "ek", "do", "dho", "doh", "teen", "char", "sahi", "please",
+    "boliye", "batao", "time", "naam",
+}
+_STOCK_WORDS = {"ek": 1, "do": 2, "teen": 3, "char": 4, "paanch": 5, "chhe": 6, "saat": 7, "aath": 8, "nau": 9, "das": 10}
+_STOCK_SAY = {1: "Ek", 2: "Do", 3: "Teen", 4: "Char", 5: "Paanch"}
+
+
+def _titled(word: str) -> str:
+    return word[:1].upper() + word[1:]
+
+
+def _when_slots(text: str) -> list[str]:
+    found = []
+    for label, words in _TIME_SLOTS:
+        if any(re.search(rf"\b{word}\b", text) for word in words):
+            found.append(label)
+    return found
+
+
+def _dose_text(text: str) -> str:
+    number_words = [word for _, words in _NUMBERS for word in words]
+    match = re.search(
+        rf"\b({'|'.join(number_words)})\s+(goli|goliyan|tablet|tablets)\b",
+        text,
+    )
+    if not match:
+        return ""
+    number = next(label for label, words in _NUMBERS if match.group(1) in words)
+    unit = "tablet" if match.group(2).startswith("tablet") else "goli"
+    return f"{number} {unit}"
+
+
+def _stock_days(text: str) -> int | None:
+    if not re.search(r"bachi|bacha|bache|left|khatam|remaining", text):
+        return None
+    number_words = [word for _, words in _NUMBERS for word in words]
+    match = re.search(rf"\b({'|'.join(number_words)})\s+din\b", text)
+    if not match:
+        return None
+    label = next(name for name, words in _NUMBERS if match.group(1) in words)
+    return _STOCK_WORDS.get(label)
+
+
+def _find_medicine(text: str) -> dict | None:
+    name = ""
+    for known in _MEDICINE_NAMES:
+        if re.search(rf"\b{known}\b", text):
+            name = _titled(known)
+            break
+    cue = re.search(r"\b(goli|goliyan|tablet|tablets|dawai|davai|medicine|leni|lena|khani)\b", text)
+    if not name and cue:
+        for word in re.findall(r"[a-z]{4,}", text):
+            if word not in _MED_SKIP and not _symptom(word):
+                name = _titled(word)
+                break
+    if not name and not cue:
+        return None
+    slots = _when_slots(text)
+    return {
+        "kind": "medicine",
+        "name": name,
+        "when": " aur ".join(slots),
+        "dose": _dose_text(text),
+        "stockDays": _stock_days(text),
+    }
+
+
+def _medicine_flow(draft: dict) -> dict:
+    if not draft.get("name"):
+        return {
+            "action": "followup",
+            "pending": "medname",
+            "say": "Dawai ka naam boliye.",
+            "draft": draft,
+        }
+    if not draft.get("when"):
+        return {
+            "action": "followup",
+            "pending": "medtime",
+            "say": "Subah, dopahar, shaam ya raat?",
+            "draft": draft,
+        }
+    return _confirm_medicine(draft)
+
+
+def _confirm_medicine(draft: dict) -> dict:
+    parts = [draft["name"]]
+    if draft.get("when"):
+        parts.append(draft["when"])
+    if draft.get("dose"):
+        parts.append(draft["dose"])
+    summary = ", ".join(parts)
+    say = f"{summary}. Sahi hai?"
+    stock = draft.get("stockDays")
+    if isinstance(stock, int) and stock in _STOCK_SAY:
+        say = f"{summary}. {_STOCK_SAY[stock]} din bachi hai, sahi hai?"
+    ready = {**draft, "summary": summary}
+    return {"action": "confirm", "say": say, "draft": ready}
+
+
+def _take_medname(text: str, draft: dict) -> dict:
+    found = _find_medicine(text) or {}
+    name = found.get("name") or ""
+    if not name:
+        return _mishear()
+    merged = {
+        **draft,
+        "kind": "medicine",
+        "name": name,
+        "when": draft.get("when") or found.get("when") or "",
+        "dose": draft.get("dose") or found.get("dose") or "",
+        "stockDays": draft.get("stockDays") if draft.get("stockDays") is not None else found.get("stockDays"),
+    }
+    return _medicine_flow(merged)
+
+
+def _take_medtime(text: str, draft: dict) -> dict:
+    slots = _when_slots(text)
+    if not slots or draft.get("kind") != "medicine" or not draft.get("name"):
+        return _mishear()
+    merged = {**draft, "when": " aur ".join(slots)}
+    if not merged.get("dose"):
+        merged["dose"] = _dose_text(text)
+    return _confirm_medicine(merged)
 
 
 def _visit_day(text: str) -> str:

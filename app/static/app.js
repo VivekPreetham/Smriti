@@ -26,7 +26,7 @@ const state = {
   screen: "language",
   returnScreen: null,
   language: "hinglish",
-  wisprConfigured: false,
+  speechReady: false,
   preferBrowser: true,
   patient: null,
   name: "",
@@ -35,8 +35,8 @@ const state = {
   failures: 0,
   listening: false,
   busy: false,
-  engineLabel: "Browser",
   stop: null,
+  currentAudio: null,
   cards: [],
   draft: null,
   pending: "",
@@ -66,6 +66,11 @@ let speakToken = 0;
 let discardListen = false;
 
 function stopListenQuiet() {
+  if (state.currentAudio) {
+    state.currentAudio.pause();
+    state.currentAudio = null;
+  }
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
   if (!state.listening && !state.stop) return;
   discardListen = true;
   if (state.stop) state.stop();
@@ -73,13 +78,11 @@ function stopListenQuiet() {
   state.stop = null;
 }
 
-function speak(text, then) {
-  stopListenQuiet();
+function speakLocal(text, token, then) {
   if (!window.speechSynthesis) {
-    if (then) then();
+    if (token === speakToken && then) then();
     return;
   }
-  const token = ++speakToken;
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "hi-IN";
@@ -92,6 +95,40 @@ function speak(text, then) {
     if (token === speakToken && then) then();
   };
   window.speechSynthesis.speak(utterance);
+}
+
+function playSpeech(audioBase64, token, then) {
+  const audio = new Audio(`data:audio/wav;base64,${audioBase64}`);
+  state.currentAudio = audio;
+  audio.onended = () => {
+    if (state.currentAudio === audio) state.currentAudio = null;
+    if (token === speakToken && then) then();
+  };
+  audio.onerror = () => speakLocal(state.lastSpoken || "", token, then);
+  audio.play().catch(() => speakLocal(state.lastSpoken || "", token, then));
+}
+
+async function speak(text, then) {
+  stopListenQuiet();
+  const token = ++speakToken;
+  state.lastSpoken = text;
+  if (state.speechReady) {
+    try {
+      const response = await fetch("/api/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const result = await response.json();
+      if (token !== speakToken) return;
+      if (result.audioBase64) {
+        playSpeech(result.audioBase64, token, then);
+        return;
+      }
+    } catch (_error) { /* use the browser voice */ }
+  }
+  if (token !== speakToken) return;
+  speakLocal(text, token, then);
 }
 
 function cleanName(text) {
@@ -128,7 +165,6 @@ function micButton(label) {
   const text = state.listening ? "Ruko" : label;
   return `<div class="mic-wrap">
     <button type="button" id="mic" class="mic ${mode}" ${state.busy ? "disabled" : ""}>${text}</button>
-    <p class="engine">Sunne wala: ${escapeHtml(state.engineLabel)}</p>
   </div>`;
 }
 
@@ -335,12 +371,10 @@ function onMishear() {
   speak("Mujhe sunai nahi diya. Dobara boliye.");
 }
 
-function onHeard(text, engine) {
-  state.engineLabel = engine;
+function onHeard(text) {
   state.heard = text;
   state.listening = false;
   state.busy = false;
-  if (engine === "Wispr Flow") state.preferBrowser = false;
   if (state.screen === "home" || state.screen === "followup" || state.screen === "askVisit") {
     takeSpeech(text);
     return;
@@ -581,7 +615,7 @@ async function saveVisit() {
 function submitTyped() {
   const input = document.getElementById("typed");
   if (!input) return;
-  onHeard(input.value, state.engineLabel);
+  onHeard(input.value);
 }
 
 async function savePatient(phone) {
@@ -619,12 +653,9 @@ function toggleMic() {
   state.listening = true;
   render();
   const session = ++listenSession;
-  const useBrowser = state.preferBrowser || !state.wisprConfigured;
-  state.engineLabel = useBrowser ? "Browser" : "Wispr Flow";
-  const engine = view.querySelector(".engine");
-  if (engine) engine.textContent = `Sunne wala: ${state.engineLabel}`;
+  const useBrowser = state.preferBrowser || !state.speechReady;
   if (useBrowser) listenBrowser(session);
-  else listenWispr(session);
+  else listenRecorded(session);
 }
 
 function listenBrowser(session) {
@@ -652,7 +683,7 @@ function listenBrowser(session) {
       return;
     }
     if (!value) onMishear();
-    else onHeard(value, "Browser");
+    else onHeard(value);
   }
   rec.onresult = (event) => {
     text = "";
@@ -732,7 +763,7 @@ function encodeWav(samples, rate) {
   return buffer;
 }
 
-async function listenWispr(session) {
+async function listenRecorded(session) {
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -788,14 +819,13 @@ async function listenWispr(session) {
       });
       const result = await response.json();
       state.busy = false;
-      if (!result.text || result.engine !== "wispr") {
+      if (!result.text || result.engine !== "server") {
         state.preferBrowser = true;
-        state.engineLabel = "Browser";
         onMishear();
         return;
       }
       state.preferBrowser = false;
-      onHeard(result.text, "Wispr Flow");
+      onHeard(result.text);
     } catch (_error) {
       state.preferBrowser = true;
       onMishear();
@@ -818,9 +848,8 @@ async function boot() {
     fetch("/api/config").then((res) => res.json()),
     fetch("/api/patient").then((res) => res.json()),
   ]);
-  state.wisprConfigured = Boolean(config.wisprConfigured);
-  state.preferBrowser = !state.wisprConfigured;
-  state.engineLabel = state.wisprConfigured ? "Wispr Flow" : "Browser";
+  state.speechReady = Boolean(config.speechReady);
+  state.preferBrowser = !state.speechReady;
   state.patient = patient;
   if (patient && patient.language) state.language = patient.language;
   state.visitDay = patient && patient.visitDay ? patient.visitDay : "";

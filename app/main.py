@@ -19,8 +19,9 @@ from app.db import (
     set_visit_day,
     update_language,
 )
+from app.sarvam_client import synthesize
+from app.sarvam_client import transcribe as hear
 from app.understand import VISIT_DAYS, understand
-from app.wispr_client import transcribe
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 MAX_AUDIO_CHARS = 8_000_000
@@ -48,6 +49,10 @@ class LanguageIn(BaseModel):
 class TranscribeIn(BaseModel):
     audioBase64: str
     dictionary: list[str] = Field(default_factory=list)
+
+
+class SpeakIn(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
 
 
 class ParseIn(BaseModel):
@@ -86,7 +91,7 @@ def health() -> dict:
 
 @app.get("/api/config")
 def config() -> dict:
-    return {"wisprConfigured": bool(os.environ.get("WISPR_API_KEY", "").strip())}
+    return {"speechReady": bool(os.environ.get("SARVAM_API_KEY", "").strip())}
 
 
 @app.get("/api/patient")
@@ -173,7 +178,12 @@ async def transcribe_audio(body: TranscribeIn) -> dict:
             "reason": "error",
         }
     words = [word.strip() for word in body.dictionary if word.strip()][:40]
-    return await transcribe(audio, words)
+    return await hear(audio, words)
+
+
+@app.post("/api/speak")
+async def speak_line(body: SpeakIn) -> dict:
+    return await synthesize(body.text)
 
 
 @app.get("/")

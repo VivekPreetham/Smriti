@@ -19,6 +19,7 @@ services:
       - "3000:3000"
     environment:
       WISPR_API_KEY: ${WISPR_API_KEY:-}
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
       DATABASE_URL: postgresql://smriti:smriti@db:5432/smriti
     depends_on:
       db:

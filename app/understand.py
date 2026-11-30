@@ -26,24 +26,38 @@ _DAY_WORDS = (
     ("aaj", ("aaj", "today")),
 )
 
-_SYMPTOMS = (
-    (r"pet\w*(?:\s+(?:mein|me|men))?\s+dard", "Pet dard"),
-    (r"sir\w*(?:\s+(?:mein|me|men))?\s+dard", "Sir dard"),
-    (r"kamar\w*(?:\s+(?:mein|me|men))?\s+dard", "Kamar dard"),
-    (r"gala\w*(?:\s+(?:mein|me|men))?\s+dard", "Gala dard"),
-    (r"ghutn\w*", "Ghutne mein dard"),
-    (r"bukhar", "Bukhar"),
-    (r"khansi", "Khansi"),
-    (r"chakkar", "Chakkar"),
-    (r"ulti", "Ulti"),
-    (r"loose motion|\bdast\b", "Dast"),
-    (r"kamzori", "Kamzori"),
-    (r"\bdard\b", "Dard"),
+_PARTS = (
+    (r"stomach|tummy|\bpait\b|\bpet\b", "Pet dard"),
+    (r"headache|\bhead\b|\bsar\b|\bsir\b", "Sir dard"),
+    (r"\bback\b|\bkamar\b", "Kamar dard"),
+    (r"\bthroat\b|\bgala\b", "Gala dard"),
+    (r"\bknee\b|\bghutn\w*", "Ghutne mein dard"),
 )
-
-_DURATION = re.compile(
-    r"\b(ek|do|teen|char|chaar|paanch|panch|chhe|che|saat|aath|nau|das|\d+)\s+"
-    r"(din|hafte|hafta|mahine|mahina)\b"
+_NAMED = (
+    (r"bukhar|\bfever\b", "Bukhar"),
+    (r"khansi|\bcough\b", "Khansi"),
+    (r"chakkar|dizziness|\bdizzy\b", "Chakkar"),
+    (r"ulti|\bvomit\w*", "Ulti"),
+    (r"loose motion|diarrhea|diarrhoea|\bdast\b", "Dast"),
+    (r"kamzori|weakness", "Kamzori"),
+    (r"\bdard\b|\bpain\b|\bache\b|\btakleef\b", "Dard"),
+)
+_NUMBERS = (
+    ("ek", ("ek", "one", "1")),
+    ("do", ("do", "dho", "doh", "doo", "two", "2")),
+    ("teen", ("teen", "tin", "three", "3")),
+    ("char", ("char", "chaar", "four", "4")),
+    ("paanch", ("paanch", "panch", "five", "5")),
+    ("chhe", ("chhe", "che", "six", "6")),
+    ("saat", ("saat", "seven", "7")),
+    ("aath", ("aath", "ath", "eight", "8")),
+    ("nau", ("nau", "nine", "9")),
+    ("das", ("das", "ten", "10")),
+)
+_UNITS = (
+    ("din", ("din", "dino", "day", "days")),
+    ("hafte", ("hafte", "hafta", "week", "weeks")),
+    ("mahine", ("mahine", "mahina", "month", "months")),
 )
 
 
@@ -159,18 +173,28 @@ def _severity(text: str) -> str:
 
 
 def _duration(text: str) -> str:
-    match = _DURATION.search(text)
+    number_words = [word for _, words in _NUMBERS for word in words]
+    unit_words = [word for _, words in _UNITS for word in words]
+    match = re.search(
+        rf"\b({'|'.join(number_words)})\s+({'|'.join(unit_words)})\b",
+        text,
+    )
     if match:
-        return f"{match.group(1)} {match.group(2)}"
-    if re.search(r"\bkal se\b", text):
+        number = next(label for label, words in _NUMBERS if match.group(1) in words)
+        unit = next(label for label, words in _UNITS if match.group(2) in words)
+        return f"{number} {unit}"
+    if re.search(r"\bkal se\b|\bsince yesterday\b", text):
         return "kal"
-    if re.search(r"\baaj se\b", text):
+    if re.search(r"\baaj se\b|\bsince today\b", text):
         return "aaj"
     return ""
 
 
 def _symptom(text: str) -> str:
-    for pattern, label in _SYMPTOMS:
+    for pattern, label in _PARTS:
+        if re.search(pattern, text):
+            return label
+    for pattern, label in _NAMED:
         if re.search(pattern, text):
             return label
     return ""

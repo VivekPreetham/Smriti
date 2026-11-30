@@ -4,6 +4,8 @@ Voice-first companion for older patients. Setup asks for a name and consent. A s
 
 A saved medicine can be reminded from Home with "Dawai yaad dilao". Le li records a taken dose. Chhod di records a miss, asks why, then asks about dizziness. On the patient phone the wait is 15 seconds and the miss is 30 seconds, and the screen says the real app uses 15 and 30 minutes. The English family screen is at http://localhost:3000/family. A miss alerts that screen only when a family number was saved.
 
+An emergency phrase stops the current task. She says "Abhi 108 par call kijiye." and shows Call 108. The same screen alerts family when a number was saved. The phrases include "seene mein dard", "saans nahi aa rahi", "behosh", and the Telugu and Tamil lines for chest pain and trouble breathing.
+
 ## Run
 
 ```bash

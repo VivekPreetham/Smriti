@@ -34,10 +34,15 @@ function render(data) {
     return `<li class="${mark}">${escapeHtml(dose.name)}, ${escapeHtml(dose.status)}. ${escapeHtml(when(dose.createdAt))}</li>`;
   }).join("");
   const symptoms = data.symptoms.map((item) => `<li>${escapeHtml(item.summary)}</li>`).join("");
+  const alerts = (data.alerts || []).map((item) => {
+    const sent = item.alerted ? "Alert sent." : "No alert sent.";
+    return `<li class="miss">${escapeHtml(item.summary)}. ${escapeHtml(sent)} ${escapeHtml(when(item.createdAt))}</li>`;
+  }).join("");
   const block = (title, rows, empty) => `<section class="list-block"><h2>${title}</h2>${rows ? `<ul>${rows}</ul>` : `<p class="hint">${empty}</p>`}</section>`;
   view.innerHTML = `
     <p class="say">${escapeHtml(data.patientName)}</p>
     <p class="hint">${phone}</p>
+    ${block("Alerts", alerts, "No alerts.")}
     ${block("Missed doses", missRows, "No missed doses.")}
     ${block("Last 7 days", week, "No doses in the last 7 days.")}
     ${block("Symptoms", symptoms, "No symptoms saved.")}`;

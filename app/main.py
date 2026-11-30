@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.db import (
     LANGUAGES,
+    add_alert,
     add_card,
     add_dose,
     add_medicine,
@@ -26,7 +27,7 @@ from app.db import (
 )
 from app.sarvam_client import synthesize
 from app.sarvam_client import transcribe as hear
-from app.understand import VISIT_DAYS, understand
+from app.understand import VISIT_DAYS, emergency_meaning, understand
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 MAX_AUDIO_CHARS = 8_000_000
@@ -58,6 +59,10 @@ class TranscribeIn(BaseModel):
 
 class SpeakIn(BaseModel):
     text: str = Field(min_length=1, max_length=500)
+
+
+class EmergencyIn(BaseModel):
+    text: str = Field(min_length=1, max_length=400)
 
 
 class ParseIn(BaseModel):
@@ -160,6 +165,20 @@ def create_card(body: CardIn) -> dict:
     if created is None:
         raise HTTPException(status_code=404, detail="No patient")
     return created
+
+
+@app.post("/api/emergency")
+def raise_emergency(body: EmergencyIn) -> dict:
+    meaning = emergency_meaning(body.text)
+    if not meaning:
+        return {"matched": False, "meaning": "", "alerted": False, "say": ""}
+    saved = add_alert(meaning)
+    return {
+        "matched": True,
+        "meaning": meaning,
+        "alerted": bool(saved and saved["alerted"]),
+        "say": "Abhi 108 par call kijiye.",
+    }
 
 
 @app.post("/api/parse")

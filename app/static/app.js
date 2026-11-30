@@ -208,6 +208,7 @@ function render() {
     ringing: "Phone baj raha hai.",
     askWhy: "Kyun chhoda?",
     askDizzy: "Chakkar aa raha hai? Haan ya Nahi.",
+    emergency: "Abhi 108 par call kijiye.",
   }[state.screen];
 
   let body = "";
@@ -270,6 +271,8 @@ function render() {
     body = `${fallbackFields("Kaaran likhiye")}${micButton("Boliye")}`;
   } else if (state.screen === "askDizzy") {
     body = `<div class="row"><button type="button" id="haan" class="yes">Haan</button><button type="button" id="nahi" class="no">Nahi</button></div>${micButton("Haan ya Nahi")}`;
+  } else if (state.screen === "emergency") {
+    body = `<a class="call" href="tel:108">Call 108</a><button type="button" id="ghar" class="text-btn">Ghar</button>`;
   }
 
   view.innerHTML = `<p class="say">${escapeHtml(say)}</p>${body}`;
@@ -322,6 +325,13 @@ function bindView() {
   if (chhod) chhod.addEventListener("click", () => chooseMiss());
   const abhina = document.getElementById("abhina");
   if (abhina) abhina.addEventListener("click", () => chooseSnooze());
+  const ghar = document.getElementById("ghar");
+  if (ghar) ghar.addEventListener("click", () => {
+    state.screen = "home";
+    state.pending = "";
+    state.draft = null;
+    render();
+  });
 }
 
 function medicineBlock() {
@@ -431,10 +441,45 @@ function onMishear() {
   speak("Mujhe sunai nahi diya. Dobara boliye.");
 }
 
-function onHeard(text) {
+async function checkEmergency(text) {
+  try {
+    const response = await fetch("/api/emergency", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (!response.ok) return null;
+    const hit = await response.json();
+    return hit.matched ? hit : null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function openEmergency(hit) {
+  clearReminderTimers();
+  stopListenQuiet();
+  state.pending = "";
+  state.draft = null;
+  state.failures = 0;
+  state.busy = false;
+  state.listening = false;
+  state.screen = "emergency";
+  render();
+  speak(hit && hit.alerted
+    ? "Abhi 108 par call kijiye. Parivar ko bata diya."
+    : "Abhi 108 par call kijiye.");
+}
+
+async function onHeard(text) {
   state.heard = text;
   state.listening = false;
   state.busy = false;
+  const hit = await checkEmergency(text);
+  if (hit) {
+    openEmergency(hit);
+    return;
+  }
   if (state.screen === "reminder" || state.screen === "ringing") {
     answerDose(text);
     return;
@@ -594,6 +639,10 @@ async function takeSpeech(text) {
   state.busy = false;
   if (!response.ok || result.action === "mishear") {
     onMishear();
+    return;
+  }
+  if (result.action === "emergency") {
+    openEmergency(await checkEmergency(value));
     return;
   }
   state.failures = 0;

@@ -61,10 +61,46 @@ _UNITS = (
 )
 
 
+_EMERGENCIES = (
+    ("Chest pain", (
+        r"s(?:ee|i)ne?\s+me(?:in|n)?\s+dard",
+        r"\bchest pain\b",
+        r"gunde noppi",
+        r"nenju vali",
+    )),
+    ("Trouble breathing", (
+        r"s(?:aa|a)ns\s+nahi[n]?\s+aa\s+rah",
+        r"can'?t breathe",
+        r"cannot breathe",
+        r"oopiri\s+ra+va",
+        r"moochu vara",
+    )),
+    ("Unconscious", (
+        r"\bbehosh\b",
+        r"\bunconscious\b",
+    )),
+)
+
+
+def emergency_meaning(text: str) -> str:
+    cleaned = _clean(text)
+    for meaning, patterns in _EMERGENCIES:
+        if any(re.search(pattern, cleaned) for pattern in patterns):
+            return meaning
+    return ""
+
+
 def understand(text: str, pending: str | None = None, draft: dict | None = None) -> dict:
     cleaned = _clean(text)
     if not cleaned:
         return _mishear()
+    if emergency_meaning(cleaned):
+        return {
+            "action": "emergency",
+            "say": "Abhi 108 par call kijiye.",
+            "meaning": emergency_meaning(cleaned),
+            "draft": None,
+        }
     if pending == "severity":
         return _take_severity(cleaned, draft or {})
     if pending == "duration":

@@ -10,12 +10,16 @@ from pydantic import BaseModel, Field
 
 from app.db import (
     LANGUAGES,
+    add_card,
     create_patient,
     delete_patient,
     get_patient,
     init_db,
+    list_cards,
+    set_visit_day,
     update_language,
 )
+from app.understand import VISIT_DAYS, understand
 from app.wispr_client import transcribe
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -44,6 +48,21 @@ class LanguageIn(BaseModel):
 class TranscribeIn(BaseModel):
     audioBase64: str
     dictionary: list[str] = Field(default_factory=list)
+
+
+class ParseIn(BaseModel):
+    text: str = Field(min_length=1, max_length=400)
+    pending: str | None = None
+    draft: dict | None = None
+
+
+class CardIn(BaseModel):
+    kind: str
+    summary: str = Field(min_length=1, max_length=200)
+
+
+class VisitIn(BaseModel):
+    visitDay: str = Field(min_length=1, max_length=40)
 
 
 def _clean_phone(value: str | None) -> str | None:
@@ -99,6 +118,37 @@ def patch_patient(body: LanguageIn) -> dict:
 @app.delete("/api/patient", status_code=204)
 def remove_patient() -> None:
     delete_patient()
+
+
+@app.get("/api/cards")
+def read_cards() -> list[dict]:
+    return list_cards()
+
+
+@app.post("/api/cards", status_code=201)
+def create_card(body: CardIn) -> dict:
+    if body.kind not in ("symptom", "question"):
+        raise HTTPException(status_code=422, detail="Unknown card")
+    created = add_card(body.kind, body.summary.strip())
+    if created is None:
+        raise HTTPException(status_code=404, detail="No patient")
+    return created
+
+
+@app.post("/api/parse")
+def parse_speech(body: ParseIn) -> dict:
+    pending = body.pending if body.pending in ("severity", "duration", "visit") else None
+    return understand(body.text, pending, body.draft)
+
+
+@app.patch("/api/patient/visit")
+def patch_visit(body: VisitIn) -> dict:
+    if body.visitDay not in VISIT_DAYS:
+        raise HTTPException(status_code=422, detail="Unknown day")
+    updated = set_visit_day(body.visitDay)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="No patient")
+    return updated
 
 
 @app.post("/api/transcribe")

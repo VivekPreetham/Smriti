@@ -1,6 +1,6 @@
 # SMRITI
 
-Voice-first companion for older patients. Stage 1 is setup only: choose a language, say your name, consent, and optionally leave a child's phone number. Nothing is saved if consent is Nahi.
+Voice-first companion for older patients. Setup asks for a name and consent. After that, a spoken symptom is saved only when she says Haan. Nothing is saved if consent is Nahi.
 
 ## Run
 

@@ -206,3 +206,34 @@ footer p {
   text-decoration: underline;
   padding: 8px;
 }
+
+main { overflow: auto; }
+
+.list-block h2 {
+  margin: 4px 0;
+  font-size: 22px;
+}
+
+.list-block ul {
+  margin: 0 0 8px;
+  padding-left: 22px;
+}
+
+.list-block li { margin: 4px 0; }
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chip {
+  min-height: 52px;
+  padding: 8px 14px;
+  border-radius: 16px;
+  border: 2px solid var(--green);
+  background: transparent;
+  color: var(--green-dark);
+  font-weight: 700;
+  cursor: pointer;
+}

@@ -37,6 +37,12 @@ const state = {
   busy: false,
   engineLabel: "Browser",
   stop: null,
+  cards: [],
+  draft: null,
+  pending: "",
+  prompt: "",
+  visitDay: "",
+  evening: false,
 };
 
 let listenSession = 0;
@@ -56,8 +62,24 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
-function speak(text) {
-  if (!window.speechSynthesis) return;
+let speakToken = 0;
+let discardListen = false;
+
+function stopListenQuiet() {
+  if (!state.listening && !state.stop) return;
+  discardListen = true;
+  if (state.stop) state.stop();
+  state.listening = false;
+  state.stop = null;
+}
+
+function speak(text, then) {
+  stopListenQuiet();
+  if (!window.speechSynthesis) {
+    if (then) then();
+    return;
+  }
+  const token = ++speakToken;
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "hi-IN";
@@ -66,6 +88,9 @@ function speak(text) {
     item.lang && item.lang.toLowerCase().startsWith("hi")
   );
   if (voice) utterance.voice = voice;
+  utterance.onend = () => {
+    if (token === speakToken && then) then();
+  };
   window.speechSynthesis.speak(utterance);
 }
 
@@ -124,7 +149,11 @@ function render() {
     askPhone: "Bachche ka phone number bataiye.",
     confirmPhone: `Number ${state.phone.split("").join(" ")} hai. Sahi hai?`,
     closed: "Theek hai. Kuch save nahi kiya.",
-    home: "SMRITI ko batao",
+    home: state.evening ? "Kuch aur yaad rakhna hai?" : "SMRITI ko batao",
+    followup: state.prompt,
+    confirmCard: state.prompt,
+    askVisit: "Doctor kab milenge?",
+    confirmVisit: state.prompt,
   }[state.screen];
 
   let body = "";
@@ -146,8 +175,29 @@ function render() {
   } else if (state.screen === "closed") {
     body = `<button type="button" id="again" class="primary">Shuru karo</button>`;
   } else if (state.screen === "home") {
-    const heard = state.heard ? `<p class="heard">Aapne kaha: ${escapeHtml(state.heard)}</p>` : `<p class="hint">Abhi sirf setup hai. Baat save nahi hogi.</p>`;
-    body = `${heard}${micButton("Boliye")}<button type="button" id="reset" class="text-btn">Dobara shuru</button>`;
+    const symptoms = state.cards.filter((card) => card.kind === "symptom");
+    const questions = state.cards.filter((card) => card.kind === "question");
+    body = `${listBlock("Meri list", symptoms)}${listBlock("Doctor se poochna hai", questions)}
+      <div class="tools">
+        <button type="button" id="playList" class="chip">List suno</button>
+        <button type="button" id="evening" class="chip">Shaam ka sawal</button>
+      </div>
+      ${fallbackFields("Takleef likhiye")}
+      ${micButton("Boliye")}
+      <button type="button" id="reset" class="text-btn">Dobara shuru</button>`;
+  } else if (state.screen === "followup") {
+    const choices = state.pending === "severity"
+      ? `<div class="row"><button type="button" id="halka" class="yes">Halka</button><button type="button" id="zyada" class="no">Zyada</button></div>${state.failures >= 2 ? '<button type="button" id="dobara" class="text-btn">Dobara</button>' : ""}`
+      : fallbackFields("Kitne din se");
+    body = `${choices}${micButton("Boliye")}`;
+  } else if (state.screen === "confirmCard" || state.screen === "confirmVisit") {
+    const fact = state.screen === "confirmVisit" ? state.visitDay : ((state.draft && state.draft.summary) || "");
+    const extra = state.failures >= 2 ? `<button type="button" id="dobara" class="text-btn">Dobara</button>` : "";
+    body = `<div class="card"><p class="fact">${escapeHtml(fact)}</p>
+      <div class="row"><button type="button" id="haan" class="yes">Haan</button><button type="button" id="nahi" class="no">Nahi</button></div>${extra}</div>
+      ${micButton("Haan ya Nahi")}`;
+  } else if (state.screen === "askVisit") {
+    body = `<button type="button" id="kal" class="chip">Kal</button>${fallbackFields("Din likhiye")}${micButton("Din boliye")}`;
   }
 
   view.innerHTML = `<p class="say">${escapeHtml(say)}</p>${body}`;
@@ -179,6 +229,50 @@ function bindView() {
   if (dobara) dobara.addEventListener("click", () => { if (!state.listening) toggleMic(); });
   const typedOk = document.getElementById("typedOk");
   if (typedOk) typedOk.addEventListener("click", submitTyped);
+  const playList = document.getElementById("playList");
+  if (playList) playList.addEventListener("click", speakList);
+  const evening = document.getElementById("evening");
+  if (evening) evening.addEventListener("click", startEvening);
+  const halka = document.getElementById("halka");
+  if (halka) halka.addEventListener("click", () => takeSpeech("halka"));
+  const zyada = document.getElementById("zyada");
+  if (zyada) zyada.addEventListener("click", () => takeSpeech("zyada"));
+  const kal = document.getElementById("kal");
+  if (kal) kal.addEventListener("click", () => takeSpeech("kal"));
+}
+
+function listBlock(title, items) {
+  if (!items.length) {
+    return `<section class="list-block"><h2>${title}</h2><p class="hint">Abhi khaali hai.</p></section>`;
+  }
+  const rows = items.map((item) => `<li>${escapeHtml(item.summary)}</li>`).join("");
+  return `<section class="list-block"><h2>${title}</h2><ul>${rows}</ul></section>`;
+}
+
+function speakList() {
+  const symptoms = state.cards.filter((card) => card.kind === "symptom");
+  const questions = state.cards.filter((card) => card.kind === "question");
+  if (!symptoms.length && !questions.length) {
+    speak("Meri list khaali hai.");
+    return;
+  }
+  if (symptoms.length) {
+    const line = symptoms.slice(0, 3).map((card) => card.summary).join(". ");
+    speak(`Meri list. ${line}.`, () => {
+      if (questions.length) {
+        speak(`Doctor se poochna hai. ${questions[0].summary}.`);
+      }
+    });
+    return;
+  }
+  speak(`Doctor se poochna hai. ${questions[0].summary}.`);
+}
+
+function startEvening() {
+  state.evening = true;
+  state.failures = 0;
+  render();
+  speak("Kuch aur yaad rakhna hai?");
 }
 
 async function confirmLanguage() {
@@ -217,6 +311,12 @@ function startOverLocal() {
   state.heard = "";
   state.failures = 0;
   state.returnScreen = null;
+  state.cards = [];
+  state.draft = null;
+  state.pending = "";
+  state.prompt = "";
+  state.visitDay = "";
+  state.evening = false;
   state.screen = "language";
   render();
 }
@@ -241,9 +341,14 @@ function onHeard(text, engine) {
   state.listening = false;
   state.busy = false;
   if (engine === "Wispr Flow") state.preferBrowser = false;
-  if (state.screen === "home") {
-    state.failures = 0;
-    render();
+  if (state.screen === "home" || state.screen === "followup" || state.screen === "askVisit") {
+    takeSpeech(text);
+    return;
+  }
+  if (state.screen === "confirmCard" || state.screen === "confirmVisit") {
+    const cardAnswer = yesNo(text);
+    if (!cardAnswer) return onMishear();
+    pressAnswer(cardAnswer);
     return;
   }
   if (state.screen === "askName") {
@@ -313,7 +418,164 @@ function pressAnswer(answer) {
       return;
     }
     savePatient(state.phone);
+    return;
   }
+  if (state.screen === "confirmCard") {
+    if (answer === "nahi") {
+      state.draft = null;
+      state.pending = "";
+      state.failures = 0;
+      state.screen = "home";
+      render();
+      speak("Dobara boliye.");
+      return;
+    }
+    saveCard();
+    return;
+  }
+  if (state.screen === "confirmVisit") {
+    if (answer === "nahi") {
+      state.pending = "visit";
+      state.failures = 0;
+      state.screen = "askVisit";
+      render();
+      speak("Dobara boliye.");
+      return;
+    }
+    saveVisit();
+  }
+}
+
+async function takeSpeech(text) {
+  const value = text.trim();
+  if (!value) return onMishear();
+  if (state.screen === "home" && state.evening) {
+    const answer = yesNo(value);
+    if (answer === "nahi") {
+      state.evening = false;
+      state.failures = 0;
+      render();
+      speak("Theek hai.");
+      return;
+    }
+    if (answer === "haan") {
+      state.evening = false;
+      state.failures = 0;
+      render();
+      speak("SMRITI ko batao.");
+      return;
+    }
+  }
+  state.busy = true;
+  render();
+  const response = await fetch("/api/parse", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: value,
+      pending: state.pending || null,
+      draft: state.draft,
+    }),
+  });
+  const result = await response.json();
+  state.busy = false;
+  if (!response.ok || result.action === "mishear") {
+    onMishear();
+    return;
+  }
+  state.failures = 0;
+  state.heard = value;
+  if (result.draft) state.draft = result.draft;
+  if (result.action === "offtopic") {
+    state.draft = null;
+    state.pending = "";
+    state.evening = false;
+    state.screen = "home";
+    render();
+    speak(result.say);
+    return;
+  }
+  if (result.action === "followup") {
+    state.pending = result.pending;
+    state.prompt = result.say;
+    state.screen = "followup";
+    render();
+    speak(result.say);
+    return;
+  }
+  if (result.action === "confirm_visit") {
+    state.visitDay = result.visitDay;
+    state.prompt = result.say;
+    state.pending = "";
+    state.screen = "confirmVisit";
+    render();
+    speak(result.say);
+    return;
+  }
+  state.prompt = result.say;
+  state.pending = "";
+  state.screen = "confirmCard";
+  render();
+  speak(result.say);
+}
+
+async function saveCard() {
+  if (!state.draft) return;
+  state.busy = true;
+  render();
+  const response = await fetch("/api/cards", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: state.draft.kind, summary: state.draft.summary }),
+  });
+  state.busy = false;
+  if (!response.ok) {
+    render();
+    return;
+  }
+  const card = await response.json();
+  state.cards.push(card);
+  const askVisit = state.cards.length === 1 && !state.visitDay;
+  const kind = card.kind;
+  state.draft = null;
+  state.pending = "";
+  state.failures = 0;
+  state.evening = false;
+  if (askVisit) {
+    state.screen = "askVisit";
+    state.pending = "visit";
+    state.visitDay = "";
+    render();
+    speak("Likh liya. Doctor kab milenge?");
+    return;
+  }
+  state.screen = "home";
+  render();
+  speak(kind === "question"
+    ? "Likh liya."
+    : "Likh liya. Doctor ke paas jaane se pehle yaad dilaungi.");
+}
+
+async function saveVisit() {
+  state.busy = true;
+  render();
+  const response = await fetch("/api/patient/visit", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ visitDay: state.visitDay }),
+  });
+  state.busy = false;
+  if (!response.ok) {
+    render();
+    return;
+  }
+  state.patient = await response.json();
+  state.visitDay = state.patient.visitDay || "";
+  state.pending = "";
+  state.failures = 0;
+  state.screen = "home";
+  render();
+  speak("Theek hai. Yaad rakha.");
 }
 
 function submitTyped() {
@@ -384,6 +646,11 @@ function listenBrowser(session) {
     clearTimeout(timer);
     try { rec.stop(); } catch (_error) { /* already stopped */ }
     state.stop = null;
+    if (discardListen) {
+      discardListen = false;
+      state.listening = false;
+      return;
+    }
     if (!value) onMishear();
     else onHeard(value, "Browser");
   }
@@ -556,6 +823,8 @@ async function boot() {
   state.engineLabel = state.wisprConfigured ? "Wispr Flow" : "Browser";
   state.patient = patient;
   if (patient && patient.language) state.language = patient.language;
+  state.visitDay = patient && patient.visitDay ? patient.visitDay : "";
+  state.cards = patient ? await fetch("/api/cards").then((res) => res.json()) : [];
   state.screen = patient ? "home" : "language";
   if (window.speechSynthesis) window.speechSynthesis.getVoices();
   render();
